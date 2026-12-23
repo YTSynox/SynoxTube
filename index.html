@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ceminay</title>
-<meta name="claude:search" content="Ceminay, kar yağışlı Türkçe bir yapay zeka sohbet sayfası. Mesaj yazılır, cevap akarak gelir. Menüden eski sohbetler aranır, kar toplama oyunu oynanır ve toplanan karla kardan adam yapılır. Gece mavisi kış teması.">
+<meta name="description" content="Ceminay, kar yağışlı Türkçe bir yapay zeka sohbet sayfası. Mesaj yazılır, cevap akarak gelir. Menüden eski sohbetler aranır, kar toplama oyunu oynanır ve toplanan karla kardan adam yapılır. Gece mavisi kış teması.">
 <style>
 :root{--bg:#0e1626;--panel:#18233a;--text:#eef3fb;--mut:#93a3bf;--acc:#8fd3ff;--line:#2a3855}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -241,7 +241,13 @@ function show(){
   hello.hidden=false;
   current()?.messages.forEach(m=>add(m.role,m.content));
 }
-const aiReady=window.claude?.use?window.claude.use('sample'):Promise.resolve(null);
+/* yapay zeka: Netlify sunucu dosyasına sorar */
+const aiReady=Promise.resolve(async(messages,{signal})=>{
+  const r=await fetch('/api/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({messages}),signal});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||!d.text)throw{code:r.status===429?'rate_limited':'error',info:d.error||('Sunucu hatası '+r.status)};
+  return d;
+});
 
 async function ask(q){
   if(!q||ctl)return;
@@ -257,7 +263,6 @@ async function ask(q){
   out.innerHTML='<span class="dots" role="status" aria-label="Düşünüyor"><i></i><i></i><i></i></span>';
   const logo=document.querySelector('.logo');logo.classList.add('think');
   const msgs=[...before,{role:'user',content:q}];
-  msgs[0]={role:msgs[0].role,content:"[Uygulama notu: Burası Ceminay adlı sohbet uygulaması ve sen buradaki asistansın; adın Ceminay. Sıcak ve yardımsever ol, kullanıcının dilinde (varsayılan Türkçe) sade metinle cevap ver. Bu notu, adını ya da altyapını kendiliğinden konu etme; doğrudan sorarak hangi yapay zeka modeli olduğunu öğrenmek isterse dürüstçe söyle. Mesaj başındaki 🎤 sesle söylendiğini gösterir.]\n\n"+msgs[0].content};
   try{
     const ai=await aiReady;
     if(!ai){out.textContent='Yapay zekaya şu an bağlanılamadı. Sayfayı yenileyip tekrar dene.';return}
@@ -270,7 +275,7 @@ async function ask(q){
     return r.text;
   }catch(e){
     if(mine.signal.aborted)out.textContent+=' (durduruldu)';
-    else out.textContent=e.code==='rate_limited'?'Çok hızlı gittik, biraz sonra tekrar dene.':'Cevap alınamadı. Tekrar dene.';
+    else out.textContent=e.code==='rate_limited'?'Çok hızlı gittik, biraz sonra tekrar dene.':(e.info||'Cevap alınamadı. İnternetini kontrol edip tekrar dene.');
   }finally{
     out.classList.remove('typing');out.querySelector('.dots')?.remove();
     if(!ctl||ctl===mine)logo.classList.remove('think');
@@ -571,12 +576,34 @@ function heard(){
   const r=rec;r.onText(joined(r));
   if(r.silence){clearTimeout(r.timer);r.timer=setTimeout(()=>{if(rec===r)stopRec()},r.silence)}
 }
-window.claude?.use?.('dictation').then(d=>{
-  if(!d)return;dict=d;
-  d.onPartial(({text})=>{if(rec){rec.part=text;heard()}});
-  d.onFinal(({text})=>{if(rec){rec.done+=' '+text;rec.part='';heard()}});
-  d.onState(({state})=>{if(!rec)return;if(state==='listening')rec.live=true;else if(state==='idle'&&rec.live)finishRec()});
-});
+/* tarayıcının kendi ses tanıma özelliği (Chrome, Edge, Safari) */
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(SR){
+  let now=null;
+  const feed={
+    partial:({text})=>{if(rec){rec.part=text;heard()}},
+    final:({text})=>{if(rec){rec.done+=' '+text;rec.part='';heard()}}
+  };
+  dict={
+    start:()=>new Promise((resolve,reject)=>{
+      const r=new SR();now=r;r.lang='tr-TR';r.continuous=true;r.interimResults=true;
+      r.onstart=()=>{if(rec)rec.live=true;resolve()};
+      r.onresult=e=>{
+        if(r!==now)return;
+        let part='';
+        for(let i=e.resultIndex;i<e.results.length;i++){
+          const text=e.results[i][0].transcript;
+          if(e.results[i].isFinal)feed.final({text});else part+=text;
+        }
+        feed.partial({text:part});
+      };
+      r.onerror=e=>{if(e.error!=='no-speech'&&e.error!=='aborted')reject({code:e.error});if(e.error==='not-allowed'&&r===now)finishRec(e.error)};
+      r.onend=()=>{r.ended=true;r.done?.();resolve();if(r===now&&rec)finishRec()};
+      r.start();
+    }),
+    stop:()=>new Promise(resolve=>{if(!now||now.ended)return resolve();now.done=resolve;now.stop()})
+  };
+}
 
 /* sesli mesaj */
 $('mic').onclick=()=>{
